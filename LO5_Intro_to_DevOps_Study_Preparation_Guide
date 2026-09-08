@@ -1,0 +1,1495 @@
+INTRO TO DEVOPS — LO5 STUDY & PREPARATION GUIDE
+============================================================
+
+PURPOSE
+------------------------------------------------------------
+This file is for STUDYING before the exam.
+Use the separate Master Script during the open-book exam for fast Ctrl+F lookup.
+
+The goal is not just to memorize commands. For LO5 you should be able to:
+1. Recognize the type of failure.
+2. Identify the exact mistake.
+3. Use the correct troubleshooting command.
+4. Write the corrected command / Dockerfile / YAML.
+5. Explain why the correction works.
+6. Recommend the better solution when more than one fix is possible.
+
+STANDARD LO5 ANSWER FORMULA
+------------------------------------------------------------
+MISTAKE:
+What exactly is wrong?
+
+FIX:
+Write the corrected command/file.
+
+WHY:
+Why does the original fail and why does the correction work?
+
+VERIFY:
+Which command proves the fix?
+
+Think:
+WHAT IS WRONG? -> HOW DO I PROVE IT? -> HOW DO I FIX IT? -> WHY DOES IT WORK?
+
+
+============================================================
+1. WHAT YOU MUST MEMORIZE
+============================================================
+
+1. Podman/Docker port mapping:
+
+-p HOST:CONTAINER
+
+2. A container stays alive only while its main process (PID 1) stays alive.
+
+3. Environment variable syntax:
+
+-e KEY=value
+
+4. --rm deletes a container after it exits.
+
+5. --network host means the container shares the host network namespace; normal -p mapping is not used as expected.
+
+6. In the course examples, use a user-defined Podman network for name-based container communication.
+
+7. SELinux bind mounts may need:
+
+:Z   private relabel
+:z   shared relabel
+
+8. Ubuntu/Debian package manager:
+
+apt-get
+
+9. Alpine package manager:
+
+apk
+
+10. Debian/Ubuntu install sequence:
+
+apt-get update
+apt-get install
+
+11. Prefer exec-form CMD:
+
+CMD ["program", "argument"]
+
+12. EXPOSE does NOT publish a host port.
+
+13. Build cache works by layers. Copy dependency files before frequently changing source code.
+
+14. Perform privileged install/configuration before switching to a non-root USER.
+
+15. Multi-stage builds remove build tools from the final runtime image.
+
+16. Deployment selector must match Pod-template labels:
+
+spec.selector.matchLabels
+=
+spec.template.metadata.labels
+
+17. Service selector must match Pod labels.
+
+18. Service targetPort must match the port where the application is really listening.
+
+19. Pod:
+
+apiVersion: v1
+
+20. Deployment:
+
+apiVersion: apps/v1
+
+21. Kubernetes troubleshooting normally starts with:
+
+kubectl get pods
+kubectl describe pod <pod>
+
+22. Restarting/crashing container:
+
+kubectl logs <pod> --previous
+
+23. Service troubleshooting order:
+
+Service -> endpoints -> labels -> readiness -> DNS -> port
+
+
+============================================================
+2. PODMAN TROUBLESHOOTING
+============================================================
+
+A. PORT DIRECTION
+------------------------------------------------------------
+MEMORIZE:
+
+-p HOST_PORT:CONTAINER_PORT
+
+Example:
+
+podman run -d -p 8080:80 nginx
+
+means:
+
+host:8080 -> container:80
+
+If nginx listens on 80 inside the container, this is correct.
+
+Bad example:
+
+podman run -d -p 80:8080 nginx
+
+Why bad:
+Traffic is sent to port 8080 inside the container, but nginx normally listens on 80.
+
+Question to ask yourself:
+"What port is the application listening on INSIDE the container?"
+
+
+B. WRONG PORT OPTION
+------------------------------------------------------------
+BAD:
+
+podman run --name web -d --port 8080:80 httpd
+
+FIX:
+
+podman run --name web -d -p 8080:80 httpd
+
+or:
+
+podman run --name web -d --publish 8080:80 httpd
+
+WHY:
+Podman publishes ports with -p / --publish.
+
+VERIFY:
+
+podman port web
+curl localhost:8080
+
+
+C. ENVIRONMENT VARIABLE WITHOUT VALUE
+------------------------------------------------------------
+BAD:
+
+podman run -d --name db -e MYSQL_ROOT_PASSWORD docker.io/library/mysql
+
+COURSE-STYLE FIX:
+
+podman run -d --name db \
+  -e MYSQL_ROOT_PASSWORD=secret \
+  docker.io/library/mysql
+
+DIAGNOSE:
+
+podman ps -a
+podman logs db
+
+WHY:
+The database initialization expects a usable value for the required variable.
+
+
+D. HOST NETWORK + -p
+------------------------------------------------------------
+BAD:
+
+podman run -d --name app \
+  --network host \
+  -p 8080:80 \
+  docker.io/library/nginx
+
+WHY:
+--network host shares the host network namespace. There is no separate container network namespace for normal port forwarding.
+
+FIX OPTION 1:
+
+podman run -d --name app -p 8080:80 docker.io/library/nginx
+
+FIX OPTION 2:
+
+podman run -d --name app --network host docker.io/library/nginx
+
+Then use the real application port directly, e.g.:
+
+curl localhost:80
+
+
+E. CONTAINER EXITS IMMEDIATELY
+------------------------------------------------------------
+BAD:
+
+podman run -d --name c1 docker.io/library/busybox
+
+Then:
+
+podman ps -a
+
+may show:
+
+Exited (0)
+
+IMPORTANT:
+Exited (0) does not necessarily mean a crash.
+Exit code 0 means the command completed successfully.
+
+CORE PRINCIPLE:
+CONTAINER LIFETIME = PID 1 LIFETIME
+
+FIX:
+
+podman run -d --name c1 docker.io/library/busybox sleep 1d
+
+or:
+
+podman run -d --name c1 docker.io/library/busybox sleep infinity
+
+
+F. --rm + SHORT DETACHED JOB
+------------------------------------------------------------
+BAD:
+
+podman run --rm -d --name job docker.io/library/alpine echo hello
+
+Then:
+
+podman logs job
+
+fails.
+
+WHY:
+echo ends immediately -> container exits -> --rm deletes it -> logs cannot be retrieved by that container name.
+
+FIX OPTION 1:
+
+podman run -d --name job docker.io/library/alpine echo hello
+podman logs job
+
+FIX OPTION 2:
+
+podman run --rm docker.io/library/alpine echo hello
+
+
+G. MEMORY LIMIT TOO LOW
+------------------------------------------------------------
+BAD PRACTICE QUESTION:
+
+podman run -d -p 8080:80 --memory 8m docker.io/library/mysql
+
+PRIMARY ERROR:
+8 MB is far too little memory for MySQL initialization.
+
+COURSE-STYLE FIX:
+
+podman run -d \
+  -p 8080:3306 \
+  --memory 1g \
+  -e MYSQL_ROOT_PASSWORD=secret \
+  docker.io/library/mysql
+
+Notice the extra issues:
+- MySQL normally listens on 3306, not 80.
+- MySQL initialization needs credentials.
+
+DIAGNOSE:
+
+podman logs <container>
+podman stats
+podman inspect <container>
+
+
+H. CONTAINERS CANNOT RESOLVE EACH OTHER
+------------------------------------------------------------
+BAD SITUATION:
+
+podman run -d --name a docker.io/library/alpine sleep 1d
+podman run -d --name b docker.io/library/alpine sleep 1d
+podman exec a ping b
+
+COURSE FIX:
+
+podman network create mynet
+
+podman run -d --name a --network mynet docker.io/library/alpine sleep 1d
+podman run -d --name b --network mynet docker.io/library/alpine sleep 1d
+
+podman exec a ping -c1 b
+
+WHY:
+Both containers are placed on the same user-defined network for name-based discovery.
+
+
+I. SELINUX BIND MOUNT
+------------------------------------------------------------
+BAD:
+
+podman run -d --name web \
+  -v ./html:/usr/share/nginx/html \
+  docker.io/library/nginx
+
+FIX:
+
+podman run -d --name web \
+  -v ./html:/usr/share/nginx/html:Z \
+  docker.io/library/nginx
+
+MEMORIZE:
+
+:Z = private relabel
+:z = shared relabel
+
+
+============================================================
+3. DOCKERFILE / CONTAINERFILE TROUBLESHOOTING
+============================================================
+
+ALWAYS CHECK:
+[ ] FROM spelling
+[ ] correct package manager
+[ ] apt-get update before install
+[ ] RUN actually present
+[ ] PATH preserved
+[ ] CMD exec form
+[ ] real application port
+[ ] EXPOSE misunderstood
+[ ] caching order
+[ ] cache cleanup
+[ ] USER / ownership
+[ ] multi-stage opportunity
+
+
+A. FROM TYPO
+------------------------------------------------------------
+BAD:
+
+FRM ubuntu:latest
+
+FIX:
+
+FROM ubuntu:latest
+
+WHY:
+FRM is not a valid Dockerfile instruction.
+
+
+B. WRONG PACKAGE MANAGER
+------------------------------------------------------------
+Ubuntu/Debian:
+
+apt-get
+
+Alpine:
+
+apk
+
+Wrong:
+
+FROM ubuntu:latest
+RUN yum install -y nginx
+
+Correct:
+
+FROM ubuntu:latest
+RUN apt-get update && apt-get install -y nginx
+
+
+C. COMMENT HIDES RUN
+------------------------------------------------------------
+BAD:
+
+# Install Nginx RUN apt-get update && apt-get install -y nginx
+
+Everything after # is a comment.
+
+FIX:
+
+# Install Nginx
+RUN apt-get update && \
+    apt-get install -y nginx
+
+
+D. MISSING apt-get update
+------------------------------------------------------------
+BAD:
+
+FROM debian:12
+RUN apt-get install -y nginx
+
+FIX:
+
+FROM debian:12
+RUN apt-get update && \
+    apt-get install -y nginx
+
+BETTER:
+
+RUN apt-get update && \
+    apt-get install -y nginx && \
+    rm -rf /var/lib/apt/lists/*
+
+WHY:
+apt-get update refreshes package indexes before installation.
+
+
+E. SHELL FORM VS EXEC FORM CMD
+------------------------------------------------------------
+BAD:
+
+CMD python app.py
+
+BETTER:
+
+CMD ["python", "app.py"]
+
+WHY:
+Exec form runs the application directly as the main process and handles termination signals more cleanly.
+
+
+F. BAD LAYER CACHE ORDER
+------------------------------------------------------------
+BAD:
+
+FROM node:20
+COPY . /app
+WORKDIR /app
+RUN npm install
+
+WHY:
+Any source change invalidates COPY and forces npm install to run again.
+
+BETTER:
+
+FROM node:20
+WORKDIR /app
+COPY package*.json ./
+RUN npm install
+COPY . .
+
+WHY:
+The dependency-install layer remains cached until dependency files change.
+
+
+G. PATH OVERWRITTEN
+------------------------------------------------------------
+BAD:
+
+ENV PATH=/app/bin
+
+BETTER:
+
+ENV PATH="/app/bin:${PATH}"
+
+WHY:
+The normal system executable directories remain available.
+
+
+H. EXPOSE VS REAL APPLICATION PORT
+------------------------------------------------------------
+BAD:
+
+FROM ubuntu:24.04
+EXPOSE 8080
+CMD ["python3", "-m", "http.server", "3000"]
+
+Then:
+
+podman run -p 8080:8080 image
+
+WHY IT FAILS:
+The app listens on container port 3000, while traffic is sent to container port 8080.
+
+FIX OPTION 1:
+
+EXPOSE 8080
+CMD ["python3", "-m", "http.server", "8080"]
+
+Run:
+
+podman run -p 8080:8080 image
+
+FIX OPTION 2:
+
+EXPOSE 3000
+CMD ["python3", "-m", "http.server", "3000"]
+
+Run:
+
+podman run -p 8080:3000 image
+
+MEMORIZE:
+EXPOSE = metadata/documentation
+-p = actual publishing
+
+
+I. IMAGE TOO LARGE / APT CACHE
+------------------------------------------------------------
+BETTER PATTERN:
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends PACKAGE \
+    && rm -rf /var/lib/apt/lists/*
+
+WHY:
+Avoid unnecessary recommended packages and remove package-list data in the same layer.
+
+
+J. USER / PERMISSIONS
+------------------------------------------------------------
+BAD CONCEPT:
+
+USER appuser
+RUN pip install ...
+
+WHY:
+The non-root user may not have permission to install into required system locations.
+
+COURSE-STYLE ORDER:
+
+FROM python:3.11
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install -r requirements.txt
+RUN useradd -m appuser && chown -R appuser /app
+USER appuser
+
+GENERAL PRINCIPLE:
+install/configure -> fix ownership -> drop privileges -> run app
+
+
+K. MULTI-STAGE BUILD
+------------------------------------------------------------
+PROBLEM:
+Final image contains compiler/build toolchain.
+
+PATTERN:
+
+FROM golang:1.22 AS build
+WORKDIR /src
+COPY . .
+RUN CGO_ENABLED=0 go build -o /app .
+
+FROM gcr.io/distroless/base-debian12
+COPY --from=build /app /app
+CMD ["/app"]
+
+WHY:
+Build in a large image, run in a small image.
+
+BENEFITS:
+- smaller image
+- fewer packages
+- faster transfer
+- smaller attack surface
+
+
+============================================================
+4. KUBERNETES GOLDEN TROUBLESHOOTING FLOW
+============================================================
+
+DO NOT RANDOMLY EDIT YAML.
+Use evidence.
+
+1.
+kubectl get pods
+
+2.
+kubectl describe pod <pod>
+
+3.
+Read Events.
+
+4.
+kubectl logs <pod>
+
+5. If restarting:
+kubectl logs <pod> --previous
+
+6. Inspect live YAML / related resources.
+
+Useful commands:
+
+kubectl get pod <pod> -o yaml
+kubectl get svc
+kubectl get endpoints
+kubectl get pods --show-labels
+kubectl get events --sort-by=.lastTimestamp
+
+
+============================================================
+5. KUBERNETES STATUS RECOGNITION
+============================================================
+
+PENDING
+------------------------------------------------------------
+Think:
+- insufficient CPU
+- insufficient memory
+- nodeSelector/affinity mismatch
+- untolerated taint
+- unbound/missing PVC
+
+First command:
+
+kubectl describe pod <pod>
+
+Look at Events.
+
+
+IMAGEPULLBACKOFF
+------------------------------------------------------------
+Think:
+- typo in image name
+- wrong/nonexistent tag
+- private registry
+- missing image-pull secret
+
+First command:
+
+kubectl describe pod <pod>
+
+
+CRASHLOOPBACKOFF
+------------------------------------------------------------
+Meaning:
+The process starts, exits, and is restarted repeatedly.
+
+Most important command:
+
+kubectl logs <pod> --previous
+
+Also:
+
+kubectl describe pod <pod>
+
+
+OOMKILLED
+------------------------------------------------------------
+Meaning:
+The process exceeded its memory limit.
+
+Check:
+
+kubectl describe pod <pod>
+
+or:
+
+kubectl get pod <pod> -o jsonpath='{.status.containerStatuses[0].lastState.terminated.reason}'
+
+Fix:
+- increase memory limit
+- or reduce application memory use
+
+
+0/1 READY
+------------------------------------------------------------
+Think:
+readiness probe
+
+Check:
+
+kubectl describe pod <pod>
+
+A failing readiness probe keeps the Pod from receiving Service traffic.
+
+Readiness = Should this Pod receive traffic?
+Liveness = Should this container be restarted because it is unhealthy?
+
+
+CREATECONTAINERCONFIGERROR
+------------------------------------------------------------
+Think:
+- ConfigMap missing
+- Secret missing
+- referenced key missing
+
+
+COMPLETED
+------------------------------------------------------------
+Think:
+The main process finished.
+If the workload should stay running, give it a real long-running application/command.
+
+
+TERMINATING FOREVER
+------------------------------------------------------------
+Think:
+- finalizers
+- graceful termination
+- cleanup controller
+
+
+PROGRESSDEADLINEEXCEEDED
+------------------------------------------------------------
+Think:
+The new Deployment revision did not become available in time.
+Possible causes:
+- bad image
+- failing readiness probe
+- insufficient resources
+- app crash
+
+
+============================================================
+6. KUBERNETES YAML RULES
+============================================================
+
+A. DEPLOYMENT SELECTOR MUST MATCH TEMPLATE LABELS
+------------------------------------------------------------
+BAD:
+
+selector:
+  matchLabels:
+    app: nginx
+
+template:
+  metadata:
+    labels:
+      app: webserver
+
+FIX:
+
+selector:
+  matchLabels:
+    app: nginx
+
+template:
+  metadata:
+    labels:
+      app: nginx
+
+MEMORIZE:
+Deployment selector = Pod-template labels
+
+
+B. YAML INDENTATION
+------------------------------------------------------------
+BAD:
+
+spec:
+replicas: 2
+selector:
+  matchLabels:
+    app: web
+
+CORRECT:
+
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: web
+
+VALIDATE:
+
+kubectl apply -f file.yaml --dry-run=client
+
+or:
+
+kubectl apply -f file.yaml --dry-run=server
+
+
+C. WRONG apiVersion
+------------------------------------------------------------
+Pod:
+
+apiVersion: v1
+kind: Pod
+
+Deployment:
+
+apiVersion: apps/v1
+kind: Deployment
+
+MEMORIZE:
+
+Pod         -> v1
+Service     -> v1
+ConfigMap   -> v1
+Secret      -> v1
+PVC         -> v1
+
+Deployment  -> apps/v1
+ReplicaSet  -> apps/v1
+StatefulSet -> apps/v1
+DaemonSet   -> apps/v1
+
+
+D. FIELD NAME / CAPITALIZATION
+------------------------------------------------------------
+BAD:
+
+imagePullpolicy
+
+CORRECT:
+
+imagePullPolicy
+
+VALIDATE:
+
+kubectl apply -f file.yaml --dry-run=server
+
+
+============================================================
+7. SERVICE / NETWORK TROUBLESHOOTING
+============================================================
+
+MEMORIZE THIS ORDER:
+
+APP
+ |
+ v
+SERVICE
+ |
+ v
+ENDPOINTS
+ |
+ v
+LABELS / READINESS
+ |
+ v
+DNS
+ |
+ v
+PORT
+
+1. Is app Pod running?
+
+kubectl get pod <app>
+
+2. Does Service exist?
+
+kubectl get svc db
+
+3. Are endpoints populated?
+
+kubectl get endpoints db
+
+Empty endpoints usually mean:
+- selector mismatch
+or
+- matching Pods are not Ready
+
+4. Check Service selector:
+
+kubectl get svc db -o jsonpath='{.spec.selector}'
+
+5. Check Pod labels:
+
+kubectl get pods --show-labels
+
+6. Test DNS:
+
+kubectl exec <app> -- nslookup db
+
+7. Check port / targetPort:
+
+kubectl get svc db -o jsonpath='{.spec.ports}'
+
+INTERPRETATION:
+
+Empty endpoints -> selector mismatch or no Ready Pods
+NXDOMAIN -> DNS / wrong Service name
+Connection refused -> wrong targetPort or nothing listening
+
+
+============================================================
+8. SERVICE PORTS
+============================================================
+
+Example:
+
+ports:
+  - port: 80
+    targetPort: 8080
+    nodePort: 30080
+
+Flow:
+
+NodeIP:30080
+      |
+      v
+Service:80
+      |
+      v
+Pod/Application:8080
+
+MEMORIZE:
+
+port = Service port
+targetPort = application destination port
+nodePort = external node port
+
+Compare with Podman:
+
+Podman:
+-p 8080:80
+HOST 8080 -> CONTAINER 80
+
+Kubernetes:
+port: 8080
+targetPort: 80
+SERVICE 8080 -> POD 80
+
+
+============================================================
+9. STORAGE / CONFIG / SECRET PROBLEMS
+============================================================
+
+A. MISSING PVC
+------------------------------------------------------------
+Pod references:
+
+claimName: data
+
+Check:
+
+kubectl get pvc
+
+Diagnose:
+
+kubectl describe pod <pod>
+
+Possible message:
+
+persistentvolumeclaim "data" not found
+
+Basic PVC:
+
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: data
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+
+
+B. MISSING CONFIGMAP KEY
+------------------------------------------------------------
+Pod references:
+
+configMapKeyRef:
+  name: app-config
+  key: database_host
+
+but key does not exist.
+
+Diagnose:
+
+kubectl describe pod <pod>
+
+Inspect:
+
+kubectl get configmap app-config -o yaml
+
+Fix:
+- add key
+or
+- correct key name
+
+
+C. SECRET IN ANOTHER NAMESPACE
+------------------------------------------------------------
+RULE:
+A Pod can reference a Secret in its own namespace.
+
+Fix:
+Create/copy the Secret into the Pod's namespace.
+
+Check:
+
+kubectl get secret -n <namespace>
+
+
+============================================================
+10. DEBUGGING TOOLS
+============================================================
+
+EVENT TIMELINE:
+
+kubectl get events --sort-by=.lastTimestamp
+
+SHELL:
+
+kubectl exec -it <pod> -- sh
+
+DNS CONFIG:
+
+cat /etc/resolv.conf
+
+SERVICE DNS TEST:
+
+nslookup <service>
+
+TEMPORARY DEBUG POD:
+
+kubectl run tmp --rm -it --image=busybox -- sh
+
+Inside:
+
+nslookup web
+wget -qO- web:80
+nc -zv web 80
+
+DISTROLESS / NO-SHELL CONTAINER:
+
+kubectl debug -it <pod> --image=busybox --target=<container> -- sh
+
+RESTART COUNT:
+
+kubectl get pod <pod> -o jsonpath='{.status.containerStatuses[0].restartCount}'
+
+LAST TERMINATION REASON:
+
+kubectl get pod <pod> -o jsonpath='{.status.containerStatuses[0].lastState.terminated.reason}'
+
+EXIT CODE:
+
+kubectl get pod <pod> -o jsonpath='{.status.containerStatuses[0].lastState.terminated.exitCode}'
+
+
+============================================================
+11. NODE / TERMINATION / ROLLOUT
+============================================================
+
+A. NODE NotReady
+------------------------------------------------------------
+Check:
+
+kubectl get nodes
+kubectl describe node <node>
+
+Look for:
+
+Ready
+MemoryPressure
+DiskPressure
+PIDPressure
+
+With minikube:
+
+minikube logs
+minikube ssh -- 'systemctl status kubelet'
+
+Think:
+- kubelet
+- disk
+- memory
+- CNI/network plugin
+
+
+B. POD STUCK TERMINATING
+------------------------------------------------------------
+Check finalizers:
+
+kubectl get pod <pod> -o jsonpath='{.metadata.finalizers}'
+
+Emergency force delete:
+
+kubectl delete pod <pod> --grace-period=0 --force
+
+IMPORTANT:
+Force deletion is not the normal first fix.
+It risks incomplete cleanup, state inconsistency, data corruption, orphaned processes, or split-brain for stateful workloads.
+
+
+C. ProgressDeadlineExceeded
+------------------------------------------------------------
+Check:
+
+kubectl rollout status deployment/web
+kubectl describe deployment web
+kubectl get pods -l app=web
+kubectl describe pod <new-pod>
+
+Possible rollback:
+
+kubectl rollout undo deployment/web
+
+But first identify the root cause.
+
+
+============================================================
+12. OPENSHIFT ROUTE VS KUBERNETES INGRESS
+============================================================
+
+BOTH:
+Expose HTTP/HTTPS applications outside the cluster.
+
+INGRESS:
+- Kubernetes standard
+- portable
+- needs an Ingress controller
+
+Course examples of controllers:
+- nginx
+- Traefik
+- HAProxy
+
+ROUTE:
+- OpenShift-specific
+- integrated OpenShift router
+- convenient when already using OpenShift
+- supports TLS modes such as edge, passthrough, re-encrypt
+
+RECOMMENDATION:
+Use Ingress when portability across Kubernetes distributions matters.
+Use Route when the workload is specifically on OpenShift and you want integrated OpenShift routing/TLS behavior.
+
+
+============================================================
+13. THREE PREVIOUS-EXAM STYLE MODEL ANSWERS
+============================================================
+
+QUESTION 1 — PODMAN
+------------------------------------------------------------
+BROKEN:
+
+podman run --name mycontainer -d --port 8080:80 httpd
+
+MISTAKE:
+--port is incorrect.
+
+FIX:
+
+podman run --name mycontainer -d -p 8080:80 httpd
+
+WHY:
+Podman uses -p or --publish. Syntax is HOST_PORT:CONTAINER_PORT, so 8080:80 forwards host 8080 to container 80.
+
+VERIFY:
+
+podman port mycontainer
+curl localhost:8080
+
+
+QUESTION 2 — DOCKERFILE
+------------------------------------------------------------
+BROKEN:
+
+FRM ubuntu:latest
+ENV student="your_value_here"
+# Install Nginx RUN yum update && \ yum install -y nginx && \ rm -rf /var/lib/apt/lists/*
+EXPOSE 80
+CMD ["nginx", "-g", "daemon off;"]
+
+MISTAKES:
+1. FRM must be FROM.
+2. Ubuntu should use apt/apt-get, not yum.
+3. If RUN is on the same line after #, it is part of the comment.
+
+FIX:
+
+FROM ubuntu:latest
+
+ENV student="your_value_here"
+
+RUN apt-get update && \
+    apt-get install -y nginx && \
+    rm -rf /var/lib/apt/lists/*
+
+EXPOSE 80
+
+CMD ["nginx", "-g", "daemon off;"]
+
+WHY:
+FROM declares the base image. Ubuntu uses apt-based package management. apt-get update refreshes package indexes before installation. Cleanup reduces unnecessary image data.
+
+
+QUESTION 3 — KUBERNETES
+------------------------------------------------------------
+BROKEN CORE:
+
+selector:
+  matchLabels:
+    app: nginx
+
+template:
+  metadata:
+    labels:
+      app: webserver
+
+MISTAKE:
+The Deployment selector does not match the Pod-template labels.
+
+FIX:
+
+selector:
+  matchLabels:
+    app: nginx
+
+template:
+  metadata:
+    labels:
+      app: nginx
+
+WHY:
+A Deployment uses its selector to identify the Pods it manages. The Pod template must create labels satisfying that selector.
+
+
+============================================================
+14. ACTIVE RECALL QUESTIONS
+============================================================
+
+Try to answer BEFORE reading the answer key.
+
+Q1. What does -p 8080:80 mean?
+
+Q2. Nginx listens on 80. What is wrong with -p 80:8080?
+
+Q3. What is wrong with --port 8080:80?
+
+Q4. What is wrong with -e MYSQL_ROOT_PASSWORD in the course scenario?
+
+Q5. Why is --network host -p 8080:80 a bad combination when you expect normal port mapping?
+
+Q6. Does Exited (0) necessarily mean a crash?
+
+Q7. What determines container lifetime?
+
+Q8. Why can podman run --rm -d alpine echo hello disappear immediately?
+
+Q9. What is the main problem with --memory 8m for MySQL?
+
+Q10. Two Podman containers cannot resolve each other by name. What course solution do you use?
+
+Q11. What SELinux suffix is used for a private bind mount?
+
+Q12. Correct: FRM ubuntu:latest
+
+Q13. Which package manager should Ubuntu/Debian use?
+
+Q14. Why should apt-get update happen before apt-get install?
+
+Q15. Which CMD is preferred: CMD python app.py or CMD ["python", "app.py"]?
+
+Q16. Why is COPY . /app followed by RUN npm install inefficient?
+
+Q17. Correct ENV PATH=/app/bin without losing the current PATH.
+
+Q18. Does EXPOSE publish a host port?
+
+Q19. App listens on container port 3000. What mapping exposes it on host port 8080?
+
+Q20. What is the point of a multi-stage build?
+
+Q21. What is the first general Kubernetes command for a Pod problem?
+
+Q22. Where do you look after kubectl describe pod <pod>?
+
+Q23. Name four possible Pending causes.
+
+Q24. What command should you think of first for ImagePullBackOff?
+
+Q25. What special logs command is useful for CrashLoopBackOff?
+
+Q26. What does OOMKilled mean?
+
+Q27. What does readiness decide?
+
+Q28. A Service has no endpoints. What should you compare?
+
+Q29. Complete: Deployment selector = ________
+
+Q30. Complete: Service selector = ________
+
+Q31. Complete: targetPort = ________
+
+Q32. What apiVersion does a Pod use?
+
+Q33. What apiVersion does a Deployment use?
+
+Q34. How can you validate YAML without applying it for real?
+
+Q35. A Pod references a missing PVC. Which command usually reveals it?
+
+Q36. Can a Pod directly reference a Secret in another namespace?
+
+Q37. What status can a missing ConfigMap key cause?
+
+Q38. What is the useful order for debugging app-to-database connectivity?
+
+Q39. Which command shows chronological Kubernetes events?
+
+Q40. Why use kubectl debug with a distroless container?
+
+Q41. What are finalizers related to?
+
+Q42. Why is --grace-period=0 --force risky?
+
+Q43. What does ProgressDeadlineExceeded mean?
+
+Q44. Which is more portable: Route or Ingress?
+
+Q45. What is the standard LO5 answer structure?
+
+
+============================================================
+15. ANSWER KEY
+============================================================
+
+A1. Host port 8080 forwards to container port 80.
+
+A2. The command targets container port 8080, but nginx listens on 80.
+
+A3. Use -p or --publish, not --port.
+
+A4. The required variable has no usable value in the course scenario; use KEY=value.
+
+A5. Host networking shares the host network namespace, so normal port publishing does not apply in the expected way.
+
+A6. No. Exit code 0 means the command completed successfully.
+
+A7. The lifetime of PID 1 / the main process.
+
+A8. echo exits immediately, then --rm deletes the container.
+
+A9. The memory limit is far too small; MySQL can be killed during initialization.
+
+A10. Create a user-defined network and attach both containers.
+
+A11. :Z
+
+A12. FROM ubuntu:latest
+
+A13. apt / apt-get
+
+A14. To refresh package indexes so the package can be found and installed.
+
+A15. CMD ["python", "app.py"]
+
+A16. Any source change invalidates the COPY layer and causes npm install to rerun.
+
+A17. ENV PATH="/app/bin:${PATH}"
+
+A18. No. EXPOSE is metadata/documentation.
+
+A19. -p 8080:3000
+
+A20. Build in a large builder image and copy only the final artifact into a smaller runtime image.
+
+A21. kubectl get pods
+
+A22. The Events section.
+
+A23. CPU/memory requests, nodeSelector/affinity, taints, PVC/storage.
+
+A24. kubectl describe pod <pod>
+
+A25. kubectl logs <pod> --previous
+
+A26. The process exceeded its memory limit and was killed.
+
+A27. Whether the Pod should receive traffic.
+
+A28. Service selector vs Pod labels; also verify selected Pods are Ready.
+
+A29. Pod-template labels.
+
+A30. Pod labels.
+
+A31. The destination port where the app listens in the Pod.
+
+A32. v1
+
+A33. apps/v1
+
+A34. kubectl apply -f file.yaml --dry-run=client or --dry-run=server
+
+A35. kubectl describe pod <pod>
+
+A36. No. The Secret needs to exist in the Pod's namespace.
+
+A37. CreateContainerConfigError
+
+A38. Pod running -> Service exists -> endpoints -> selector/labels/readiness -> DNS -> port
+
+A39. kubectl get events --sort-by=.lastTimestamp
+
+A40. Distroless images may have no shell/debug tools; an ephemeral debug container provides them.
+
+A41. They can block deletion until cleanup is completed.
+
+A42. It bypasses graceful cleanup and risks state inconsistency, orphaned processes, or data corruption.
+
+A43. The new Deployment revision failed to become available within its progress deadline.
+
+A44. Kubernetes Ingress.
+
+A45. MISTAKE + FIX + WHY + VERIFY
+
+
+============================================================
+16. 30-MINUTE LO5 EXAM STRATEGY
+============================================================
+
+If LO5 is 12 points / 30 minutes with three 4-point tasks, use roughly 10 minutes per task.
+
+Minute 0-1:
+Identify the family:
+- Podman
+- Dockerfile/Containerfile
+- Kubernetes
+
+Minute 1-3:
+Mark every suspicious part.
+
+Minute 3-6:
+Write the correction.
+
+Minute 6-9:
+Explain:
+- what was wrong
+- why it failed
+- why the correction works
+
+Minute 9-10:
+Check syntax and add a verification command if useful.
+
+DO NOT:
+- write only the corrected code with no explanation
+- stop after the first mistake if the question clearly contains several
+- randomly rewrite correct parts
+- search for syntax before identifying the conceptual error
+
+
+============================================================
+17. FINAL READINESS CHECKLIST
+============================================================
+
+You are in a strong position when you can answer YES to all of these:
+
+[ ] I know -p means HOST:CONTAINER.
+[ ] I can explain PID 1 and why containers exit.
+[ ] I understand --rm.
+[ ] I understand --network host.
+[ ] I can use podman ps -a and podman logs.
+[ ] I know Ubuntu/Debian uses apt-get and Alpine uses apk.
+[ ] I know why apt-get update comes before install.
+[ ] I know shell-form vs exec-form CMD.
+[ ] I know EXPOSE does not publish a port.
+[ ] I understand basic layer caching.
+[ ] I understand multi-stage builds.
+[ ] I can recognize Pending.
+[ ] I can recognize ImagePullBackOff.
+[ ] I can recognize CrashLoopBackOff.
+[ ] I can recognize OOMKilled.
+[ ] I understand readiness.
+[ ] I know Deployment selector must match Pod-template labels.
+[ ] I know Service selector must match Pod labels.
+[ ] I know targetPort must match the app port.
+[ ] I know how to inspect Service endpoints.
+[ ] I know Pod uses v1 and Deployment uses apps/v1.
+[ ] I can use kubectl describe pod and read Events.
+[ ] I know when to use kubectl logs --previous.
+[ ] I understand missing PVC / ConfigMap / Secret problems.
+[ ] I understand namespace-scoped Secrets.
+[ ] I know how to validate YAML before applying.
+[ ] I can explain Route vs Ingress.
+[ ] I can answer using MISTAKE + FIX + WHY + VERIFY.
+
+============================================================
+END OF LO5 STUDY & PREPARATION GUIDE
+============================================================
